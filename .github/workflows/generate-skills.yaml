@@ -5,6 +5,8 @@ on:
     paths:
       - "**.qmd"
       - "_quarto.yml"
+      - "skills/**"
+      - ".github/workflows/generate-skills.yaml"
   workflow_dispatch:
 
 permissions:
@@ -56,6 +58,8 @@ jobs:
           if (anyDuplicated(skill_names)) {
             stop("Chapter filenames produce duplicate skill names")
           }
+
+          dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
 
           make_skill <- function(chapter_path, skill_name) {
             chapter <- readLines(chapter_path, warn = FALSE)
