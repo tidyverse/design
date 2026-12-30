@@ -1,0 +1,114 @@
+name: Regenerate agent skills
+
+on:
+  push:
+    paths:
+      - "**.qmd"
+      - "_quarto.yml"
+      - "skills/**"
+      - ".github/workflows/generate-skills.yaml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  regenerate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          use-public-rspm: true
+
+      - name: Regenerate skills
+        run: |
+          Rscript - <<'RS'
+          config_path <- "_quarto.yml"
+          if (!file.exists(config_path)) stop("Missing book configuration: ", config_path)
+
+          config <- readLines(config_path, warn = FALSE)
+          chapter_pattern <- "^[[:space:]]*-[[:space:]]+([[:alnum:]_-]+\\.qmd)[[:space:]]*(#.*)?$"
+          chapter_lines <- grep(chapter_pattern, config, value = TRUE, perl = TRUE)
+          chapter_paths <- sub(chapter_pattern, "\\1", chapter_lines, perl = TRUE)
+          chapter_paths <- unique(chapter_paths)
+
+          if (length(chapter_paths) == 0) {
+            stop("No chapter paths found in ", config_path)
+          }
+
+          missing_paths <- chapter_paths[!file.exists(chapter_paths)]
+          if (length(missing_paths) > 0) {
+            stop("Missing chapter files: ", paste(missing_paths, collapse = ", "))
+          }
+
+          output_dir <- "skills"
+          slugify <- function(x) {
+            x <- tolower(x)
+            x <- gsub("[^a-z0-9]+", "-", x)
+            gsub("(^-+|-+$)", "", x)
+          }
+          yaml_quote <- function(x) paste0("'", gsub("'", "''", x, fixed = TRUE), "'")
+
+          skill_names <- paste0(
+            "tidy-design-",
+            vapply(tools::file_path_sans_ext(basename(chapter_paths)), slugify, character(1))
+          )
+          if (anyDuplicated(skill_names)) {
+            stop("Chapter filenames produce duplicate skill names")
+          }
+
+          dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
+
+          make_skill <- function(chapter_path, skill_name) {
+            chapter <- readLines(chapter_path, warn = FALSE)
+            heading_lines <- grep("^# +", chapter)
+            title <- if (length(heading_lines) > 0) {
+              sub("^# +", "", chapter[[heading_lines[[1]]]])
+            } else {
+              tools::file_path_sans_ext(basename(chapter_path))
+            }
+
+            # Keep the generated title once, even though it also appears in the source.
+            if (length(heading_lines) > 0) chapter <- chapter[-heading_lines[[1]]]
+            description <- paste0(
+              "Apply the Tidyverse design guidance on ", title,
+              " when designing, implementing, or reviewing R package APIs."
+            )
+            body <- c(
+              "---",
+              paste("name:", yaml_quote(skill_name)),
+              paste("description:", yaml_quote(description)),
+              "---", "", paste0("# ", title), "",
+              paste0("Source chapter: `", chapter_path, "` in the Tidy design principles book."),
+              "", chapter
+            )
+            skill_file <- file.path(output_dir, skill_name, "SKILL.md")
+            dir.create(dirname(skill_file), recursive = TRUE, showWarnings = FALSE)
+            writeLines(body, skill_file, useBytes = TRUE)
+          }
+
+          for (i in seq_along(chapter_paths)) {
+            make_skill(chapter_paths[[i]], skill_names[[i]])
+          }
+
+          existing_dirs <- list.dirs(output_dir, recursive = FALSE, full.names = TRUE)
+          stale_dirs <- existing_dirs[
+            startsWith(basename(existing_dirs), "tidy-design-") &
+              !basename(existing_dirs) %in% skill_names
+          ]
+          if (length(stale_dirs)) unlink(stale_dirs, recursive = TRUE)
+          RS
+
+      - name: Commit changed skills
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add skills
+          if git diff --cached --quiet; then
+            echo "Agent skills are already up to date."
+          else
+            git commit -m "Regenerate agent skills"
+            git push origin "HEAD:${GITHUB_REF}"
+          fi
